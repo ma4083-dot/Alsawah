@@ -1,5 +1,6 @@
 // ═══════════════════════════════════════════════════
 //  Service Worker — Alsawah Lab
+//  v9 — ملفات المحرك pzw-* (Cache First من STATIC_CACHE)
 //  v8 — فتح فوري من الكاش + فصل كاش المكتبات والخطوط + دعم manifest/أيقونات PNG
 // ═══════════════════════════════════════════════════
 //
@@ -41,6 +42,10 @@ const APP_ASSETS = [
   SW_BASE + 'icon-512.png',
   SW_BASE + 'icon-maskable-512.png'
 ];
+
+// ملفات محرك الحساب: الاسم فيه رقم الإصدار، فالملف المتخزن مايتغيرش
+const ENGINE_RE    = /\/pzw-[\w.-]+\.(js|wasm|dat)$/;
+const ENGINE_FILES = ['pzw-1.js', 'pzw-1.wasm', 'pzw-1.dat'].map(f => SW_BASE + f);
 
 // ─── أدوات مساعدة ───
 const keep = (e, p) => { try { e.waitUntil(p); } catch (_) {} };
@@ -102,6 +107,13 @@ async function precache() {
       const res = await fetch(u, { cache: 'no-cache', credentials: 'same-origin' });
       if (res.ok && res.type === 'basic') await shellCache.put(u, res);
     } catch (_) {}
+  }));
+
+  // ملفات المحرك (لو لسه مش مرفوعة يتخطاها)
+  await Promise.allSettled(ENGINE_FILES.map(async u => {
+    if (await staticCache.match(u)) return;
+    const res = await fetch(u, { cache: 'no-cache' });
+    if (res.ok) await staticCache.put(u, res);
   }));
 
   // 3) الخطوط والمكتبات الخارجية في كاش مستقل (STATIC_CACHE)
@@ -195,6 +207,12 @@ self.addEventListener('fetch', e => {
     return;
   }
 
+  // ملفات المحرك — Cache First
+  if (ENGINE_RE.test(url.pathname)) {
+    e.respondWith(engineCacheFirst(e, req));
+    return;
+  }
+
   // 4) صفحات التطبيق — فتح فوري من الكاش + تحديث في الخلفية
   if (req.mode === 'navigate') {
     e.respondWith(handleNavigation(e, req, url));
@@ -217,6 +235,15 @@ async function cdnCacheFirst(e, req) {
     try { return await fetch(req); }
     catch (__) { return new Response('', { status: 503 }); }
   }
+}
+
+async function engineCacheFirst(e, req) {
+  const cache = await caches.open(STATIC_CACHE);
+  const hit = await cache.match(req.url, { ignoreVary: true });
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) keep(e, cache.put(req.url, res.clone()));
+  return res;
 }
 
 async function handleNavigation(e, req, url) {
